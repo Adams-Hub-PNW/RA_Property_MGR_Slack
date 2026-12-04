@@ -95,3 +95,42 @@ def test_sync_closes_local_items_gone_from_notion(tmp_path):
     it = s.add(title="x")
     s.sync_from_notion()               # Notion returns no open rows
     assert s.items[it.id].status == "Done"
+
+
+def test_new_fields_written_and_read_back(tmp_path):
+    from datetime import datetime
+    c = FakeClient(); s = store(tmp_path, c)
+    snooze = datetime(2026, 11, 20, 7)
+    s.add(title="SODA C214", prop="HG", starred=True, pinned=True, hard_deadline=True,
+          snoozed_until=snooze, urgent_kind="legal_deadline", status="In Progress")
+    p = c.pages.calls[0][1]["properties"]
+    assert p["Status"]["select"]["name"] == "In Progress"
+    assert p["Starred"] == {"checkbox": True} and p["Hard deadline"] == {"checkbox": True}
+    assert p["Snoozed until"]["date"]["start"] == snooze.isoformat()
+    assert p["Urgent type"]["select"]["name"] == "legal_deadline"
+    row = page("41d83c5f-f1e1-8100-0000-000000000002", "SODA C214")
+    row["properties"].update({"Status": {"select": {"name": "In Progress"}}, "Starred": {"checkbox": True},
+        "Pinned": {"checkbox": False}, "Hard deadline": {"checkbox": True},
+        "Snoozed until": {"date": {"start": "2026-11-20T07:00:00"}},
+        "Urgent type": {"select": {"name": "legal_deadline"}}})
+    s2 = store(tmp_path / ".." / "x" if False else tmp_path, FakeClient(rows=[row]))
+    s2.items.clear(); s2.sync_from_notion()
+    i = list(s2.items.values())[0]
+    assert i.status == "In Progress" and i.starred and i.hard_deadline and i.urgent_kind == "legal_deadline"
+    assert i.snoozed_until.day == 20
+
+
+def test_brain_reaches_router_and_survives_notion_outage(tmp_path):
+    from ruby.core import Ruby
+    class M:
+        n = 0
+        def read_brain(self):
+            M.n += 1
+            if M.n > 1: raise RuntimeError("down")
+            return "Drafts only."
+        def upsert(self, i): return None
+        def archive(self, i): return None
+        def pull_open(self): return []
+    r = Ruby(None, JsonStore(str(tmp_path / "b.json"), M()), None, "U1")
+    assert r.brain == "Drafts only."
+    assert r.refresh_brain() is False and r.brain == "Drafts only."

@@ -22,6 +22,8 @@ class NullMirror:
         return None
     def pull_open(self) -> list[Item]:
         return []
+    def read_brain(self) -> str:
+        return ""
 
 
 class JsonStore:
@@ -96,6 +98,8 @@ class JsonStore:
             if r.notion_url in known:
                 local = known[r.notion_url]
                 local.title, local.due, local.prop = r.title, r.due, r.prop
+                local.starred, local.pinned, local.hard_deadline = r.starred, r.pinned, r.hard_deadline
+                local.snoozed_until, local.urgent_kind, local.status = r.snoozed_until, r.urgent_kind, r.status
             else:
                 self.items[r.id] = r
                 added += 1

@@ -30,6 +30,8 @@ def quick_intent(text: str) -> Optional[dict]:
         return {"intent": "query", "title": "top3", "confidence": 1.0}
     if t in ("show my week", "week"):
         return {"intent": "query", "title": "week", "confidence": 1.0}
+    if t in ("refresh", "refresh brain", "reload brain"):
+        return {"intent": "refresh", "confidence": 1.0}
     m = re.match(r"quiet (?:for )?(\d+)", t)
     if m:
         return {"intent": "quiet", "minutes": int(m.group(1)), "confidence": 1.0}

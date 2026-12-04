@@ -23,6 +23,17 @@ class Ruby:
         self.pending: dict[str, dict] = {}       # confirmation token -> proposal
         self._dm_channel: Optional[str] = store.state.get("last_dm_channel")
         self._channel_ids: dict[str, str] = {}
+        self.brain = ""
+        self.refresh_brain()
+
+    def refresh_brain(self) -> bool:
+        """Re-read Ruby's Brain page from Notion. Keeps the last good copy if Notion is down."""
+        try:
+            self.brain = self.store.mirror.read_brain() or self.brain
+            return True
+        except Exception:
+            log.exception("brain refresh failed; keeping previous copy")
+            return False
 
     # ------------------------------------------------------------ plumbing
     def dm_channel(self) -> str:
@@ -81,13 +92,16 @@ class Ruby:
 
     # ------------------------------------------------------------ incoming DM
     def handle_dm(self, text: str):
-        out = route(text, client=self.llm)
+        out = route(text, brain=self.brain, client=self.llm)
         intent = out.get("intent")
 
         if intent == "overwhelmed":
             return self.overwhelm()
         if intent == "brain_dump":
             return self.say("Ready. Send everything in one go, in any order. Voice or text.")
+        if intent == "refresh":
+            return self.say("Refreshed my Brain from Notion." if self.refresh_brain()
+                            else "I couldn't reach Notion, so I'm using my last copy.")
         if intent == "quiet":
             return self.quiet(out.get("minutes", 60))
         if intent == "query":

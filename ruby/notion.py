@@ -18,9 +18,9 @@ TASK_TRACKER = IDS["data_sources"]["task_tracker"]
 
 PROP_TO_NOTION = {"P88": "Peak 88", "HG": "Heritage Grove", "Both": "Both"}
 NOTION_TO_PROP = {v: k for k, v in PROP_TO_NOTION.items()}
-# Ruby's four statuses -> Task Tracker's four. "In Progress" is still open in Notion.
-STATUS_TO_NOTION = {"Due": "Due", "In Progress": "Due", "Done": "Done", "Skipped": "Skipped"}
-OPEN_NOTION = ("Due", "Overdue")
+# Task Tracker statuses match Ruby's. Notion's "Overdue" is read back as "Due" (shown as "still open").
+STATUS_TO_NOTION = {"Due": "Due", "In Progress": "In Progress", "Done": "Done", "Skipped": "Skipped"}
+OPEN_NOTION = ("Due", "In Progress", "Overdue")
 
 _HEX32 = re.compile(r"([0-9a-f]{32})(?:\?|$)", re.I)
 
@@ -37,6 +37,11 @@ def _props(item: Item) -> dict:
         "Property": {"select": {"name": PROP_TO_NOTION.get(item.prop, "Both")}},
         "Created by Ruby": {"checkbox": True},
         "Due date": {"date": {"start": item.due.isoformat()} if item.due else None},
+        "Starred": {"checkbox": bool(item.starred)},
+        "Pinned": {"checkbox": bool(item.pinned)},
+        "Hard deadline": {"checkbox": bool(item.hard_deadline)},
+        "Snoozed until": {"date": {"start": item.snoozed_until.isoformat()} if item.snoozed_until else None},
+        "Urgent type": {"select": {"name": item.urgent_kind} if item.urgent_kind else None},
     }
     if item.source:
         p["Source"] = {"url": item.source}
@@ -112,6 +117,14 @@ def _item_from_page(page: dict) -> Item:
     title = "".join(t.get("plain_text", "") for t in pr["Task occurrence"]["title"])
     due = (pr.get("Due date", {}).get("date") or {}).get("start")
     prop = NOTION_TO_PROP.get(((pr.get("Property") or {}).get("select") or {}).get("name"), "Both")
+    snooze = (pr.get("Snoozed until", {}).get("date") or {}).get("start")
+    status = ((pr.get("Status") or {}).get("select") or {}).get("name")
     return Item(id=page["id"].replace("-", "")[:10], title=title, prop=prop,
-                due=datetime.fromisoformat(due) if due else None, status="Due",
+                due=datetime.fromisoformat(due) if due else None,
+                status="In Progress" if status == "In Progress" else "Due",
+                starred=bool(pr.get("Starred", {}).get("checkbox")),
+                pinned=bool(pr.get("Pinned", {}).get("checkbox")),
+                hard_deadline=bool(pr.get("Hard deadline", {}).get("checkbox")),
+                snoozed_until=datetime.fromisoformat(snooze) if snooze else None,
+                urgent_kind=((pr.get("Urgent type") or {}).get("select") or {}).get("name"),
                 notion_url=page.get("url"), source=pr.get("Source", {}).get("url"))

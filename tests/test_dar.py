@@ -40,9 +40,10 @@ def test_parse_and_metrics():
     m = rentroll.compute_metrics({u["unit"]: u for u in p.units})
     assert m["total_units"] == 8 and m["occupied"] == 5          # A101 A102 A104 A105 A107
     assert m["on_notice"] == 2 and m["notice_unrented"] == 1
-    assert m["vacant"] == 2 and m["vacant_leased"] == 1 and m["nonrev"] == 1
+    assert m["vacant_physical"] == 2 and m["vacant_leased"] == 1 and m["nonrev"] == 1
+    assert m["vacant"] == 1                                      # A103 only: A106 is leased
     assert m["leased_units"] == 5 - 1 + 1                        # occupied - unrented notice + preleased
-    assert m["availability"] == 1 + 1                            # A103 vacant + A104 notice unrented
+    assert m["availability"] == 1 + 3                            # vacant A103 + on notice A104, A105 + eviction A107
     assert m["evictions"] == 1
     assert m["delinquent_units"] == 2 and m["delinquent_total"] == 2150.5
     assert m["vacancy_loss"] == 1500 + 1900                      # A103 + A106 at market
@@ -92,7 +93,7 @@ def test_events_replay_over_roll_and_undo(tmp_path):
                         {"type": "notice", "prop": "HG", "unit": "A102"},
                         {"type": "lease", "prop": "HG", "unit": "A103", "name": "Dee"}], NOW)
     m = b.metrics("HG")
-    assert m["occupied"] == 4 and m["vacant"] == 3 and m["vacant_leased"] == 2
+    assert m["occupied"] == 4 and m["vacant_physical"] == 3 and m["vacant_leased"] == 2 and m["vacant"] == 1
     assert m["on_notice"] == 3 and m["notice_unrented"] == 2
     assert b.undo(uid, NOW)
     assert b.metrics("HG")["occupied"] == 5
@@ -168,7 +169,7 @@ def test_stated_numbers_override_for_today_and_ties_list_both_sources(tmp_path):
     v, _, _ = b.dar_values("HG", NOW.date())
     assert v["availability"] == "11" and v["top_source"] == "Property Website, Zillow"
     v, _, _ = b.dar_values("HG", date(2026, 12, 5))                  # tomorrow: back to computed
-    assert v["availability"] == "2"
+    assert v["availability"] == "4"
 
 
 def test_goal_gap_and_recommendation(tmp_path):
@@ -549,3 +550,28 @@ def test_date_keeps_the_font_already_on_it_and_her_own_value_font_wins():
     # (indices after this paragraph are off by the extra text, so just check the plan's styles)
     plan = gdocs.plan_fill(doc, EXAMPLE_VALUES, EXAMPLE_PROSPECTS, "12/02/2026")
     assert any(t.get("weightedFontFamily") == {"fontFamily": "Lato", "weight": 400} for t, _ in _styles(plan.requests))
+
+
+def test_vacant_means_unoccupied_unleased_and_no_open_application(tmp_path):
+    """Roxy's definition. Available = vacant + on notice + still-occupied evictions (each unit once)."""
+    b = book(tmp_path)
+    b.load_upload("HG", roll(), NOW.replace(hour=8))
+    assert b.metrics("HG")["vacant"] == 1 and b.metrics("HG")["vacant_units"] == ["A103"]
+    b.add_events([{"type": "application", "prop": "HG", "name": "Maria", "unit": "A103", "status": "pending"}], NOW)
+    m = b.metrics("HG")
+    assert m["vacant"] == 0 and m["availability"] == 3           # A104, A105 on notice + A107 eviction
+    b.add_events([{"type": "application", "prop": "HG", "name": "Maria", "status": "cancelled"}], NOW)
+    assert b.metrics("HG")["vacant"] == 1                        # application withdrawn: vacant again
+    b.add_events([{"type": "eviction", "prop": "HG", "unit": "A104", "active": True}], NOW)
+    assert b.metrics("HG")["availability"] == 1 + 3              # A104 is on notice AND in eviction: counted once
+
+
+def test_rent_ready_only_counts_roxy_vacant_units_and_open_apps_without_unit_are_flagged(tmp_path):
+    b = book(tmp_path)
+    b.load_upload("HG", roll(), NOW.replace(hour=8))
+    b.add_events([{"type": "rent_ready", "prop": "HG", "unit": "A103", "ready": True},
+                  {"type": "rent_ready", "prop": "HG", "unit": "A106", "ready": True},     # leased, not "vacant"
+                  {"type": "application", "prop": "HG", "name": "Ben", "status": "pending"}], NOW)
+    v, needs, _ = b.dar_values("HG", NOW.date())
+    assert v["vacant"] == "1" and v["rent_ready"] == "1"
+    assert any("Ben" in n and "unit number" in n for n in needs)

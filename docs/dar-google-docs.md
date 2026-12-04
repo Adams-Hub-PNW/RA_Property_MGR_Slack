@@ -42,7 +42,9 @@ She drafts; nothing is written to a doc until Roxy taps **Write to Google Doc**.
 - The latest rent roll is the source of truth. Notes with a unit number (notice, lease, move-in/out, eviction)
   adjust the unit table on top of it until the next upload. A fresh upload replaces everything.
 - Occupancy = occupied / total units. Leased % = (occupied - notices not yet re-leased + vacant-leased) / total.
-- Availability = vacant not leased + notices not re-leased. Vacancy loss = market rent of vacant units (monthly).
+- **Vacant** = not occupied, not leased, and no open (pending or approved) application on the unit.
+- **Availability** = Vacant + occupied units on notice + occupied units in eviction (a unit that is both counts once).
+- **Rent ready** counts only units that are Vacant. Vacancy loss = market rent of every unoccupied unit, monthly.
 - Delinquency = units with a balance > $0 on the rent roll. Dollar totals appear only in the DM, never in channels.
 - Applications: Pending and Approved (standard / conditional) are the ones **open right now**; a new lease for the
   same unit or name closes an approved application. Cancelled is **today's**. Weekly counts run Monday to today.

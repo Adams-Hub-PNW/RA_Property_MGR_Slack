@@ -229,7 +229,7 @@ class DarBook:
     def make_ready_notes(self, code: str) -> str:
         """'* C314 in need of balcony repair, pending bid approval.' for vacant units that aren't ready."""
         ready = self.rent_ready_units(code)
-        units, _ = self.unit_table(code)
+        vacant = set(self.metrics(code)["vacant_units"])
         latest: dict[str, str] = {}
         for e in sorted(self.prop(code)["events"], key=lambda e: e["ts"]):
             if e["type"] == "rent_ready" and e.get("unit"):
@@ -238,8 +238,7 @@ class DarBook:
                     latest.pop(u, None)
                 elif e.get("text"):
                     latest[u] = e["text"].strip().rstrip(".")
-        notes = [f"{u} {t}" for u, t in latest.items()
-                 if u not in ready and units.get(u, {}).get("status", "vacant") in ("vacant", "vacant_leased")]
+        notes = [f"{u} {t}" for u, t in latest.items() if u not in ready and u in vacant]
         return ("* " + "; ".join(notes) + ".") if notes else ""
 
     def applications(self, code: str) -> list[dict]:
@@ -267,8 +266,11 @@ class DarBook:
     def metrics(self, code: str, now: Optional[datetime] = None) -> dict:
         p = self.prop(code)
         units, warnings = self.unit_table(code)
-        m = compute_metrics(units, p["plans"])
+        open_apps = [a for a in self.applications(code)
+                     if a["status"] in ("pending", "approved_standard", "approved_conditional")]
+        m = compute_metrics(units, p["plans"], frozenset(a["unit"] for a in open_apps if a["unit"]))
         m["warnings"] = warnings
+        m["apps_without_unit"] = [a["name"].title() or "an applicant" for a in open_apps if not a["unit"]]
         m["has_roll"] = bool(p["base"])
         m["goal"] = p["goal"]
         if p["goal"] and m["total_units"]:
@@ -278,7 +280,7 @@ class DarBook:
             m["goal_gap_units"] = None
         ru = (p["uploads"].get("rent_roll") or {}).get("at")
         m["roll_date"] = ru[:10] if ru else None
-        m["rent_ready"] = len(self.rent_ready_units(code))
+        m["rent_ready"] = len(self.rent_ready_units(code) & set(m["vacant_units"]))
         return m
 
     def snapshot(self, code: str, today: date):
@@ -314,6 +316,9 @@ class DarBook:
                 v["rent_ready_note"] = note
             if m["roll_date"] and m["roll_date"] < today_iso:
                 needs.append(f"The rent roll is from {m['roll_date']}. Upload today's for exact occupancy.")
+            if m["apps_without_unit"]:
+                needs.append("Open application(s) with no unit number (" + ", ".join(m["apps_without_unit"])
+                             + "): tell me the unit so Vacant isn't overstated.")
         else:
             needs.append("No rent roll yet. Upload it and I'll fill the occupancy numbers.")
 

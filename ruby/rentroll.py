@@ -208,8 +208,13 @@ def parse_file(filename: str, data: bytes) -> ParsedFile:
 
 
 # ---------------------------------------------------------------- metrics
-def compute_metrics(units: dict[str, dict], plans: Optional[dict] = None) -> dict:
-    """units: unit -> record. Returns every number the DAR and Roxy's tracking need."""
+def compute_metrics(units: dict[str, dict], plans: Optional[dict] = None,
+                    app_units: frozenset = frozenset()) -> dict:
+    """units: unit -> record; app_units: units holding an open (pending/approved) application.
+    Returns every number the DAR and Roxy's tracking need.
+
+    Roxy's definitions: Vacant = not occupied, not leased, no open application.
+    Available = vacant + occupied-on-notice + occupied-in-eviction (a unit that is both counts once)."""
     plans = plans or {}
     total = len(units)
     c = {"occupied": 0, "notice": 0, "notice_leased": 0, "vacant": 0, "vacant_leased": 0, "nonrev": 0}
@@ -217,7 +222,9 @@ def compute_metrics(units: dict[str, dict], plans: Optional[dict] = None) -> dic
     delinq_units = 0
     delinq_total = 0.0
     evictions = 0
-    for u in units.values():
+    vacant_units: set[str] = set()
+    leaving: set[str] = set()            # occupied units that are on notice or in eviction
+    for key, u in units.items():
         st = u.get("status", "occupied")
         c[st] = c.get(st, 0) + 1
         market = u.get("market")
@@ -235,19 +242,26 @@ def compute_metrics(units: dict[str, dict], plans: Optional[dict] = None) -> dic
             if (u.get("balance") or 0) > 0:
                 delinq_units += 1
                 delinq_total += u["balance"]
+        if st == "vacant" and key not in app_units:
+            vacant_units.add(key)
         if u.get("eviction"):
             evictions += 1
+            if st in ("occupied", "notice", "notice_leased"):
+                leaving.add(key)
+        if st in ("notice", "notice_leased"):
+            leaving.add(key)
     occupied = c["occupied"] + c["notice"] + c["notice_leased"]
-    vacant = c["vacant"] + c["vacant_leased"]
+    vacant_physical = c["vacant"] + c["vacant_leased"]
     notice_unrented = c["notice"]
     leased = occupied - notice_unrented + c["vacant_leased"]
     pct = lambda n: round(100.0 * n / total, 1) if total else None
     return {
-        "total_units": total, "occupied": occupied, "vacant": vacant, "nonrev": c["nonrev"],
+        "total_units": total, "occupied": occupied, "vacant": len(vacant_units),
+        "vacant_units": sorted(vacant_units), "vacant_physical": vacant_physical, "nonrev": c["nonrev"],
         "on_notice": c["notice"] + c["notice_leased"], "notice_unrented": notice_unrented,
         "vacant_leased": c["vacant_leased"], "vacant_unleased": c["vacant"],
         "leased_units": leased, "occupancy_pct": pct(occupied), "leased_pct": pct(leased),
-        "availability": c["vacant"] + notice_unrented,        # units still available to lease
+        "availability": len(vacant_units) + len(leaving),
         "evictions": evictions,
         "delinquent_units": delinq_units, "delinquent_total": round(delinq_total, 2),
         "delinquent_pct_of_rent": round(100.0 * delinq_total / in_place, 1) if in_place else None,

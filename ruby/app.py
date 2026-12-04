@@ -1,6 +1,7 @@
 """Bolt wiring (Socket Mode)."""
 from __future__ import annotations
 import logging, os
+import requests
 from slack_bolt import App
 from . import messages as M
 from .config import STATE_PATH
@@ -34,6 +35,21 @@ def register(app: App, ruby: Ruby):
             app.client.chat_postMessage(channel=event["channel"], thread_ts=event["ts"],
                                         text="Got it. Next time you can just DM me.")
             ruby.handle_dm(event.get("text", ""))
+
+    @app.event("file_shared")
+    def on_file(event, client):
+        """Rent roll / units & pricing uploads. Only Roxy's files, only from the DM."""
+        if ruby.roxy_id and event.get("user_id") != ruby.roxy_id:
+            return
+        try:
+            f = client.files_info(file=event["file_id"])["file"]
+            url = f.get("url_private_download") or f.get("url_private")
+            data = requests.get(url, headers={"Authorization": f"Bearer {client.token}"}, timeout=60).content
+        except Exception:
+            log.exception("could not download upload")
+            return ruby.say("I couldn't download that file from Slack. Try uploading it again.")
+        note = ((f.get("initial_comment") or {}).get("comment") or "") + " " + (f.get("title") or "")
+        ruby.handle_upload(f.get("name") or "upload", data, note)
 
     @app.event("reaction_added")
     def on_reaction(event):
@@ -75,6 +91,18 @@ def register(app: App, ruby: Ruby):
     @app.action("answer")
     def a_answer(ack, action):
         ack(); token, ans = action["value"].split("|", 1); ruby.clarify_answer(token, ans)
+    @app.action("dar_draft")
+    def a_dar_draft(ack): ack(); ruby.dar_draft()
+    @app.action("dar_notes")
+    def a_dar_notes(ack):
+        ack(); ruby.say("Okay. Send me the notes (tours, applications, notices, anything). "
+                        "Say 'draft DAR' when you're ready.")
+    @app.action("dar_write")
+    def a_dar_write(ack, action): ack(); ruby.dar_write(action["value"])
+    @app.action("dar_redraft")
+    def a_dar_redraft(ack, action): ack(); ruby.dar_draft(action["value"])
+    @app.action("dar_skip")
+    def a_dar_skip(ack): ack(); ruby.say("Okay. Nothing written. Say 'draft DAR' when you want it.")
     @app.action("undo")
     def a_undo(ack, action): ack(); ruby.undo(action["value"])
 

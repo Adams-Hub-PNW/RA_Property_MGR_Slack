@@ -8,7 +8,8 @@ log = logging.getLogger("ruby.intent")
 
 INTENTS = ["todo", "make_ready", "email_triage", "template_request", "renewal_call", "daily_note",
            "task_done", "move_out", "move_in", "supply", "calendar_event", "recurring_task",
-           "reminder", "query", "brain_dump", "overwhelmed", "chitchat", "unknown"]
+           "reminder", "query", "brain_dump", "overwhelmed", "chitchat", "unknown",
+           "dar_update", "dar_draft", "dar_numbers"]
 
 SYSTEM = """You are Ruby, Roxy's calm, warm, matter-of-fact assistant for two apartment properties
 (P88 = Peak 88, HG = Heritage Grove). Roxy writes messy voice-to-text. Classify her message.
@@ -16,7 +17,10 @@ Reply with ONLY JSON: {"intent": one of %s, "title": short imperative, "prop": "
 "due": ISO datetime|null, "urgent": bool, "confidence": 0-1, "assumed": string|null,
 "question": string|null, "options": [string]}.
 If unsure which property or key fact, set a single question with button options. No lectures.
-Resident rule: unit # and first name only, never dollar balances in titles.""" % INTENTS
+Resident rule: unit # and first name only, never dollar balances in titles.
+Use dar_update for anything about tours, prospects, applications, new leases, notices to vacate, move-ins/outs,
+rent-ready units, Yardi updates, evictions or an occupancy goal. dar_draft = "draft/write my DAR".
+dar_numbers = asking for occupancy / leasing / delinquency numbers.""" % INTENTS
 
 
 def quick_intent(text: str) -> Optional[dict]:
@@ -28,6 +32,10 @@ def quick_intent(text: str) -> Optional[dict]:
         return {"intent": "brain_dump", "confidence": 1.0}
     if t in ("what's left today?", "whats left today", "what's left today", "top 3", "top3"):
         return {"intent": "query", "title": "top3", "confidence": 1.0}
+    if t in ("dar", "draft dar", "draft my dar", "draft the dar", "write my dar", "redraft dar"):
+        return {"intent": "dar_draft", "confidence": 1.0}
+    if t in ("numbers", "my numbers", "occupancy", "how are my numbers", "how are my numbers?", "stats"):
+        return {"intent": "dar_numbers", "confidence": 1.0}
     if t in ("show my week", "week"):
         return {"intent": "query", "title": "week", "confidence": 1.0}
     m = re.match(r"quiet (?:for )?(\d+)", t)

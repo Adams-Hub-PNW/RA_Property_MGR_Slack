@@ -3,3 +3,6 @@ apscheduler>=3.10,<4
 anthropic>=0.40
 notion-client>=2.5
 tzdata
+google-auth>=2.30
+requests>=2.31
+openpyxl>=3.1

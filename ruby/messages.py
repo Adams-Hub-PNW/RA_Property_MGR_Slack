@@ -142,3 +142,55 @@ def home_view(items: list[Item]) -> dict:
         _sec("*Check-ins* 7:00 · 11:00 · 2:00 · 4:00 DAR · 5:00 shutdown"),
         _actions(_btn("Brain dump", "brain_dump"), _btn("I'm overwhelmed", "overwhelmed"),
                  _btn("Show my week", "show_week"))]}
+
+
+# ---------------------------------------------------------------- DAR
+def _money(n) -> str:
+    return "—" if n is None else f"${n:,.0f}"
+
+
+def dar_preview(code: str, name: str, values: dict, needs: list[str], rows: list[dict]) -> tuple[str, list]:
+    v = values
+    lines = [f"*DAR draft: {name}*",
+             f"Occupancy {v.get('occupancy') or '—'} · Leased {v.get('leased') or '—'} · "
+             f"On notice {v.get('on_notice') or '—'} · Evictions {v.get('evictions') or '—'} · "
+             f"Availability {v.get('availability') or '—'}",
+             f"Vacant {v.get('vacant') or '—'} · Rent ready {v.get('rent_ready') or '—'} · "
+             f"Yardi updated: {v.get('yardi') or '—'}",
+             f"Prospects {v['new_prospects']} (email {v['p_email']}, call {v['p_call']}, sms {v['p_sms']}, "
+             f"walk-in {v['p_walkin']}) · Tours {v['tours']} · Top source: {v['top_source'] or '—'}",
+             f"Leases today {v['new_leases_today']} · week {v['leases_week']} · Apps pending {v['pending_apps']}, "
+             f"approved {v['approved_std']}+{v['approved_cond']} conditional, cancelled today {v['cancelled_apps']}",
+             f"Notices today {v['notices_today']} · week {v['notices_week']} · Cancels/denials week {v['cancels_week']}"]
+    for r in rows[:6]:
+        lines.append(f"• {r['name'] or '(no name)'} · {r['source'] or '—'} · {r['status'] or '—'}")
+    if len(rows) > 6:
+        lines.append(f"• +{len(rows) - 6} more")
+    if v.get("recommendations"):
+        lines.append(f"_Recommendations:_ {v['recommendations']}")
+    if needs:
+        lines.append("*Still needed:*\n" + "\n".join(f"• {n}" for n in needs))
+    text = "\n".join(lines)
+    return text, [_sec(text[:2900]), _actions(
+        _btn("Write to Google Doc", "dar_write", code, "primary"),
+        _btn("Redraft", "dar_redraft", code), _btn("Not now", "dar_skip", code))]
+
+
+def dar_numbers(code: str, name: str, m: dict, today_iso: str) -> str:
+    if not m["has_roll"]:
+        return f"*{name}*: no rent roll yet. Upload it and I'll track the numbers."
+    stale = f" (rent roll from {m['roll_date']}; upload today's for exact numbers)" \
+        if m["roll_date"] and m["roll_date"] < today_iso else ""
+    goal = ""
+    if m["goal"]:
+        goal = f"\nGoal {m['goal']:g}%: " + (f"{m['goal_gap_units']} more move-in(s) to reach it"
+                                              if m["goal_gap_units"] else "reached")
+    return (f"*{name}*{stale}\n"
+            f"Occupied {m['occupied']}/{m['total_units']} ({m['occupancy_pct']}%) · Leased {m['leased_pct']}% · "
+            f"On notice {m['on_notice']} · Available {m['availability']} · Rent ready {m['rent_ready']}/{m['vacant']}"
+            f"{goal}\n"
+            f"Delinquent: {m['delinquent_units']} unit(s), {_money(m['delinquent_total'])}"
+            + (f" ({m['delinquent_pct_of_rent']}% of rent)" if m["delinquent_pct_of_rent"] is not None else "")
+            + f"\nVacancy loss: {_money(m['vacancy_loss'])}/mo"
+            + (f" ({m['vacancy_loss_pct']}% of potential)" if m["vacancy_loss_pct"] is not None else "")
+            + (f" · Loss to lease {_money(m['loss_to_lease'])}/mo" if m["loss_to_lease"] else ""))

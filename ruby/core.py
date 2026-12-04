@@ -4,8 +4,10 @@ import logging, uuid
 from datetime import datetime, timedelta
 from typing import Optional
 
-from . import messages as M, quiet, followup, top3 as t3
-from .config import TZ, ROXY_USER_ID, OVERWHELM_PAUSE_MIN, REACTIONS, EMOJI_KEY
+from . import messages as M, quiet, followup, top3 as t3, rentroll, dar_extract
+from .config import TZ, ROXY_USER_ID, OVERWHELM_PAUSE_MIN, REACTIONS, EMOJI_KEY, MODEL, dar_doc_id
+from .dar import DarBook, PROPS, describe_event, detect_prop
+from .gdocs import GoogleDocs, DocError
 from .intent import route
 from .store import JsonStore
 
@@ -18,8 +20,10 @@ CHANNEL_FOR_INTENT = {"make_ready": "make-ready-vendors", "email_triage": "inbox
 
 
 class Ruby:
-    def __init__(self, slack, store: JsonStore, llm=None, roxy_id: str = ROXY_USER_ID):
+    def __init__(self, slack, store: JsonStore, llm=None, roxy_id: str = ROXY_USER_ID, docs=None):
         self.slack, self.store, self.llm, self.roxy_id = slack, store, llm, roxy_id
+        self.dar = DarBook(store)
+        self._docs, self._docs_tried, self._docs_error = docs, docs is not None, ""
         self.pending: dict[str, dict] = {}       # confirmation token -> proposal
         self._dm_channel: Optional[str] = store.state.get("last_dm_channel")
         self._channel_ids: dict[str, str] = {}
@@ -86,6 +90,12 @@ class Ruby:
 
         if intent == "overwhelmed":
             return self.overwhelm()
+        if intent == "dar_draft":
+            return self.dar_draft()
+        if intent == "dar_numbers":
+            return self.dar_numbers()
+        if intent == "dar_update":
+            return self.dar_log(text, out)
         if intent == "brain_dump":
             return self.say("Ready. Send everything in one go, in any order. Voice or text.")
         if intent == "quiet":
@@ -147,6 +157,16 @@ class Ruby:
             return self.say("That question already closed.")
         if answer in ("Cancel",):
             return self.say("Okay, left it alone.")
+        if p["kind"] == "dar_prop":
+            code = {"Peak 88": "P88", "Heritage Grove": "HG"}.get(answer)
+            if not code:
+                return self.say("Okay, left it alone.")
+            for e in p["events"]:
+                e["prop"] = e["prop"] or code
+            return self._dar_store(p["events"], p["text"])
+        if p["kind"] == "upload_prop":
+            code = {"Peak 88": "P88", "Heritage Grove": "HG"}.get(answer)
+            return self._ingest(code, p["parsed"]) if code else self.say("Okay, left it alone.")
         out = dict(p["out"])
         prop_map = {"Peak 88": "P88", "Heritage Grove": "HG", "Both": "Both"}
         if answer in prop_map:
@@ -155,7 +175,7 @@ class Ruby:
         return self.propose(out, p["text"])
 
     def undo(self, uid: str):
-        ok = self.store.do_undo(uid)
+        ok = self.dar.undo(uid, datetime.now(TZ)) or self.store.do_undo(uid)
         return self.say("Undone." if ok else "I can't undo that one anymore (24 hour window).")
 
     # ------------------------------------------------------------ item actions (buttons + emoji)
@@ -235,7 +255,12 @@ class Ruby:
         return sent
 
     def dar_prompt(self, now=None):
+        now = now or datetime.now(TZ)
         text = "Anything to add before I draft your DAR?"
+        stale = [PROPS[c] for c in PROPS if self.dar.prop(c)["base"]
+                 and (self.dar.metrics(c)["roll_date"] or "") < now.date().isoformat()]
+        if stale:
+            text += f" (The rent roll for {' and '.join(stale)} isn't from today. Upload a fresh one for exact numbers.)"
         return self.initiate(text, [M._sec(text), M._actions(M._btn("Draft it now", "dar_draft"),
                                                               M._btn("Add notes first", "dar_notes"))], now=now)
 
@@ -290,3 +315,149 @@ class Ruby:
             self.act(i.id, "tomorrow", now)
             n += 1
         return self.say(f"Moved {n} to tomorrow. This one can't wait; everything else can.")
+
+    # ------------------------------------------------------------ DAR: Google Docs, numbers, notes
+    def google_docs(self) -> Optional[GoogleDocs]:
+        if not self._docs_tried:
+            self._docs_tried = True
+            try:
+                self._docs = GoogleDocs.from_env()
+            except DocError as e:
+                log.error("google docs setup: %s", e)
+                self._docs_error = str(e)
+        return self._docs
+
+    def dar_log(self, text: str, out: dict):
+        """A note with DAR facts in it: extract, ask which property if unclear, file with Undo."""
+        today = datetime.now(TZ).date()
+        events = dar_extract.extract(text, self.llm, today)
+        if not events:
+            # nothing structured found: keep the old behaviour and file it as a plain daily note
+            return self.propose(dict(out, intent="daily_note"), text)
+        if any(e["prop"] is None for e in events):
+            default = out.get("prop")
+            if default in ("HG", "P88"):
+                for e in events:
+                    e["prop"] = e["prop"] or default
+        if any(e["prop"] is None for e in events):
+            token = uuid.uuid4().hex[:8]
+            self.pending[token] = {"kind": "dar_prop", "events": events, "text": text}
+            t, b = M.question("Which property is that for?", ["Heritage Grove", "Peak 88"], token)
+            return self.say(t, b)
+        return self._dar_store(events, text)
+
+    def _dar_store(self, events: list[dict], text: str):
+        now = datetime.now(TZ)
+        uid = self.dar.add_events(events, now)
+        lines = [f"• {e['prop']}: {describe_event(e)}" for e in events]
+        t, b = M.filed("Logged for your DAR:\n" + "\n".join(lines), uid)
+        self.post_channel("dar-notes", "\n".join(lines))
+        warn = [w for c in {e["prop"] for e in events} for w in self.dar.metrics(c)["warnings"]]
+        if warn:
+            t += "\n" + "\n".join(warn)
+            b = b[:1] + [M._sec("\n".join(warn))] + b[1:]
+        return self.say(t, b)
+
+    def dar_numbers(self):
+        today = datetime.now(TZ).date().isoformat()
+        parts = [M.dar_numbers(c, n, self.dar.metrics(c), today) for c, n in PROPS.items()]
+        return self.say("\n\n".join(parts))
+
+    def _recommendations(self, code: str, today) -> str:
+        base = self.dar.rule_recommendations(code, today)
+        if not self.llm:
+            return base
+        facts = {k: v for k, v in self.dar.metrics(code).items() if k not in ("warnings",)}
+        try:
+            r = self.llm.messages.create(
+                model=MODEL, max_tokens=300,
+                system="Write 2-3 short, practical 'Recommendations for Performance Improvements' for a property "
+                       "manager's daily report, in plain first-person-plural voice. Use ONLY the numbers given. "
+                       "No dollar balances for individual residents. One paragraph, no bullets, no headings.",
+                messages=[{"role": "user", "content": f"Facts: {facts}\nDraft notes: {base}"}])
+            return r.content[0].text.strip() or base
+        except Exception:
+            log.exception("recommendations failed; using rules")
+            return base
+
+    def dar_draft(self, only: Optional[str] = None):
+        today = datetime.now(TZ).date()
+        for code, name in PROPS.items():
+            if only and code != only:
+                continue
+            values, needs, extra = self.dar.dar_values(code, today, self._recommendations(code, today))
+            t, b = M.dar_preview(code, name, values, needs, extra["prospects"])
+            self.say(t, b)
+
+    def dar_write(self, code: str):
+        today = datetime.now(TZ).date()
+        name = PROPS.get(code, code)
+        doc_id = dar_doc_id(code)
+        docs = self.google_docs()
+        if docs is None and self._docs_error:
+            return self.say(self._docs_error)
+        if docs is None or not doc_id:
+            missing = []
+            if docs is None:
+                missing.append("GOOGLE_SERVICE_ACCOUNT_JSON")
+            if not doc_id:
+                missing.append(f"DAR_DOC_ID_{code}")
+            return self.say(f"I can't write the {name} DAR yet: {', '.join(missing)} isn't set in Railway. "
+                            "Setup steps are in docs/dar-google-docs.md.")
+        values, needs, extra = self.dar.dar_values(code, today, self._recommendations(code, today))
+        date_text = today.strftime("%A, %B %-d, %Y")
+        try:
+            plan = docs.fill(doc_id, values, extra["prospects"], date_text)
+        except DocError as e:
+            return self.say(str(e))
+        except Exception:
+            log.exception("google doc write failed")
+            return self.say("The Google Doc write failed. Nothing was lost; tap Redraft to try again.")
+        self.dar.snapshot(code, today)
+        msg = f"Done. The {name} DAR is filled in: {docs.url(doc_id)}"
+        if plan.missing:
+            msg += ("\nI couldn't find these labels in the doc, so they're blank: "
+                    + ", ".join(plan.missing) + ". Did the template change?")
+        if needs:
+            msg += "\nStill blank or unconfirmed:\n" + "\n".join(f"• {n}" for n in needs)
+        self.log_audit(f"DAR written: {name} ({today.isoformat()})")
+        self.post_channel("dar-notes", f"DAR for {name} drafted in Google Docs.")
+        return self.say(msg)
+
+    # ------------------------------------------------------------ uploads (rent roll / units & pricing)
+    def handle_upload(self, filename: str, data: bytes, note: str = ""):
+        try:
+            parsed = rentroll.parse_file(filename, data)
+        except rentroll.ParseError as e:
+            return self.say(str(e))
+        except Exception:
+            log.exception("upload parse failed")
+            return self.say("I couldn't read that file. Export it from Yardi as Excel or CSV and try again.")
+        code = detect_prop(filename, note, parsed.header_text)
+        if code is None:
+            token = uuid.uuid4().hex[:8]
+            self.pending[token] = {"kind": "upload_prop", "parsed": parsed}
+            label = "rent roll" if parsed.kind == "rent_roll" else "units and pricing sheet"
+            t, b = M.question(f"I read this as a {label} ({len(parsed.units) or len(parsed.plans)} rows). "
+                              "Which property is it for?", ["Heritage Grove", "Peak 88"], token)
+            return self.say(t, b)
+        return self._ingest(code, parsed)
+
+    def _ingest(self, code: str, parsed):
+        now = datetime.now(TZ)
+        m = self.dar.load_upload(code, parsed, now)
+        name = PROPS[code]
+        if parsed.kind == "pricing":
+            what = f"{len(parsed.units)} units" if parsed.units else f"{len(parsed.plans)} floor plans"
+            msg = f"Got the {name} units and pricing ({what})."
+            if not m["has_roll"]:
+                msg += " Upload the rent roll too and I'll track occupancy."
+        else:
+            msg = f"Got the {name} rent roll. Here's how I read it:\n" + M.dar_numbers(
+                code, name, m, now.date().isoformat())
+            msg += "\nIf any of that looks off, tell me and send the file again."
+        if parsed.warnings:
+            msg += "\n" + "\n".join(f"⚠ {w}" for w in parsed.warnings)
+        self.log_audit(f"Upload: {name} {parsed.kind} ({parsed.filename})")
+        self.dar.snapshot(code, now.date())
+        return self.say(msg)

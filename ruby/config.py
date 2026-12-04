@@ -63,3 +63,12 @@ OVERWHELM_PHRASES = ("i'm overwhelmed", "im overwhelmed", "overwhelmed", "too mu
 ROXY_USER_ID = os.environ.get("ROXY_SLACK_USER_ID", "")
 STATE_PATH = os.environ.get("RUBY_STATE_PATH", "ruby_state.json")
 MODEL = os.environ.get("RUBY_MODEL", "claude-sonnet-5-5")
+
+
+def dar_doc_id(code: str) -> str:
+    """Google Doc ID of the working DAR for a property ('HG' or 'P88').
+    DAR_DOC_ID is accepted as an alias for Heritage Grove (the first doc that was set up)."""
+    v = os.environ.get(f"DAR_DOC_ID_{code}", "").strip()
+    if not v and code == "HG":
+        v = os.environ.get("DAR_DOC_ID", "").strip()
+    return v

@@ -214,7 +214,8 @@ def compute_metrics(units: dict[str, dict], plans: Optional[dict] = None,
     Returns every number the DAR and Roxy's tracking need.
 
     Roxy's definitions: Vacant = not occupied, not leased, no open application.
-    Available = vacant + occupied-on-notice + occupied-in-eviction (a unit that is both counts once)."""
+    Available = vacant + occupied-on-notice + occupied-in-eviction (a unit that is both counts once);
+    pre-leased units (vacant-leased, or on notice but already re-leased) are never Available."""
     plans = plans or {}
     total = len(units)
     c = {"occupied": 0, "notice": 0, "notice_leased": 0, "vacant": 0, "vacant_leased": 0, "nonrev": 0}
@@ -246,9 +247,9 @@ def compute_metrics(units: dict[str, dict], plans: Optional[dict] = None,
             vacant_units.add(key)
         if u.get("eviction"):
             evictions += 1
-            if st in ("occupied", "notice", "notice_leased"):
+            if st in ("occupied", "notice"):
                 leaving.add(key)
-        if st in ("notice", "notice_leased"):
+        if st == "notice":                  # on notice and not yet re-leased; pre-leased units never count
             leaving.add(key)
     occupied = c["occupied"] + c["notice"] + c["notice_leased"]
     vacant_physical = c["vacant"] + c["vacant_leased"]

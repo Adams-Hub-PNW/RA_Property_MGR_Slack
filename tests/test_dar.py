@@ -43,7 +43,8 @@ def test_parse_and_metrics():
     assert m["vacant_physical"] == 2 and m["vacant_leased"] == 1 and m["nonrev"] == 1
     assert m["vacant"] == 1                                      # A103 only: A106 is leased
     assert m["leased_units"] == 5 - 1 + 1                        # occupied - unrented notice + preleased
-    assert m["availability"] == 1 + 3                            # vacant A103 + on notice A104, A105 + eviction A107
+    assert m["availability"] == 1 + 2                            # vacant A103 + on notice A104 + eviction A107
+                                                                 # (A105 is on notice but already re-leased: excluded)
     assert m["evictions"] == 1
     assert m["delinquent_units"] == 2 and m["delinquent_total"] == 2150.5
     assert m["vacancy_loss"] == 1500 + 1900                      # A103 + A106 at market
@@ -169,7 +170,7 @@ def test_stated_numbers_override_for_today_and_ties_list_both_sources(tmp_path):
     v, _, _ = b.dar_values("HG", NOW.date())
     assert v["availability"] == "11" and v["top_source"] == "Property Website, Zillow"
     v, _, _ = b.dar_values("HG", date(2026, 12, 5))                  # tomorrow: back to computed
-    assert v["availability"] == "4"
+    assert v["availability"] == "3"
 
 
 def test_goal_gap_and_recommendation(tmp_path):
@@ -559,11 +560,11 @@ def test_vacant_means_unoccupied_unleased_and_no_open_application(tmp_path):
     assert b.metrics("HG")["vacant"] == 1 and b.metrics("HG")["vacant_units"] == ["A103"]
     b.add_events([{"type": "application", "prop": "HG", "name": "Maria", "unit": "A103", "status": "pending"}], NOW)
     m = b.metrics("HG")
-    assert m["vacant"] == 0 and m["availability"] == 3           # A104, A105 on notice + A107 eviction
+    assert m["vacant"] == 0 and m["availability"] == 2           # A104 on notice + A107 eviction
     b.add_events([{"type": "application", "prop": "HG", "name": "Maria", "status": "cancelled"}], NOW)
     assert b.metrics("HG")["vacant"] == 1                        # application withdrawn: vacant again
     b.add_events([{"type": "eviction", "prop": "HG", "unit": "A104", "active": True}], NOW)
-    assert b.metrics("HG")["availability"] == 1 + 3              # A104 is on notice AND in eviction: counted once
+    assert b.metrics("HG")["availability"] == 1 + 2              # A104 is on notice AND in eviction: counted once
 
 
 def test_rent_ready_only_counts_roxy_vacant_units_and_open_apps_without_unit_are_flagged(tmp_path):

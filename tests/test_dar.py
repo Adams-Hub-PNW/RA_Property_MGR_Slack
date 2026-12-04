@@ -576,3 +576,16 @@ def test_rent_ready_only_counts_roxy_vacant_units_and_open_apps_without_unit_are
     v, needs, _ = b.dar_values("HG", NOW.date())
     assert v["vacant"] == "1" and v["rent_ready"] == "1"
     assert any("Ben" in n and "unit number" in n for n in needs)
+
+
+def test_unit_with_approved_application_is_never_available(tmp_path):
+    b = book(tmp_path)
+    b.load_upload("HG", roll(), NOW.replace(hour=8))
+    assert b.metrics("HG")["availability"] == 3                  # A103 vacant, A104 notice, A107 eviction
+    b.add_events([{"type": "application", "prop": "HG", "name": "Ana", "unit": "A104",
+                   "status": "approved_standard"}], NOW)         # on-notice unit gets an approved applicant
+    assert b.metrics("HG")["availability"] == 2
+    b.add_events([{"type": "application", "prop": "HG", "name": "Cal", "unit": "A103",
+                   "status": "approved_conditional"}], NOW)      # vacant unit gets an approved applicant
+    m = b.metrics("HG")
+    assert m["availability"] == 1 and m["vacant"] == 0           # only the eviction unit A107 is left

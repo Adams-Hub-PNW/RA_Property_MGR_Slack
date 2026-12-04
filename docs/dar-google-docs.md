@@ -43,8 +43,8 @@ She drafts; nothing is written to a doc until Roxy taps **Write to Google Doc**.
   adjust the unit table on top of it until the next upload. A fresh upload replaces everything.
 - Occupancy = occupied / total units. Leased % = (occupied - notices not yet re-leased + vacant-leased) / total.
 - **Vacant** = not occupied, not leased, and no open (pending or approved) application on the unit.
-- **Availability** = Vacant + occupied units on notice + occupied units in eviction (a unit that is both counts once). Pre-leased units never count: not vacant-leased units, and not
-  on-notice units that are already re-leased.
+- **Availability** = Vacant + occupied units on notice + occupied units in eviction (a unit that is both counts once). Pre-leased units never count: not vacant-leased units, not
+  on-notice units that are already re-leased, and not any unit with an approved application.
 - **Rent ready** counts only units that are Vacant. Vacancy loss = market rent of every unoccupied unit, monthly.
 - Delinquency = units with a balance > $0 on the rent roll. Dollar totals appear only in the DM, never in channels.
 - Applications: Pending and Approved (standard / conditional) are the ones **open right now**; a new lease for the

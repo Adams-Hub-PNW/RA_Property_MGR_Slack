@@ -209,8 +209,9 @@ def parse_file(filename: str, data: bytes) -> ParsedFile:
 
 # ---------------------------------------------------------------- metrics
 def compute_metrics(units: dict[str, dict], plans: Optional[dict] = None,
-                    app_units: frozenset = frozenset()) -> dict:
-    """units: unit -> record; app_units: units holding an open (pending/approved) application.
+                    app_units: frozenset = frozenset(), approved_units: frozenset = frozenset()) -> dict:
+    """units: unit -> record; app_units: units holding an open (pending/approved) application;
+    approved_units: the approved subset (an approved unit is never Available).
     Returns every number the DAR and Roxy's tracking need.
 
     Roxy's definitions: Vacant = not occupied, not leased, no open application.
@@ -251,6 +252,8 @@ def compute_metrics(units: dict[str, dict], plans: Optional[dict] = None,
                 leaving.add(key)
         if st == "notice":                  # on notice and not yet re-leased; pre-leased units never count
             leaving.add(key)
+        if key in approved_units:
+            leaving.discard(key)
     occupied = c["occupied"] + c["notice"] + c["notice_leased"]
     vacant_physical = c["vacant"] + c["vacant_leased"]
     notice_unrented = c["notice"]

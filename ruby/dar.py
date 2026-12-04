@@ -268,7 +268,8 @@ class DarBook:
         units, warnings = self.unit_table(code)
         open_apps = [a for a in self.applications(code)
                      if a["status"] in ("pending", "approved_standard", "approved_conditional")]
-        m = compute_metrics(units, p["plans"], frozenset(a["unit"] for a in open_apps if a["unit"]))
+        m = compute_metrics(units, p["plans"], frozenset(a["unit"] for a in open_apps if a["unit"]),
+                            frozenset(a["unit"] for a in open_apps if a["unit"] and a["status"].startswith("approved")))
         m["warnings"] = warnings
         m["apps_without_unit"] = [a["name"].title() or "an applicant" for a in open_apps if not a["unit"]]
         m["has_roll"] = bool(p["base"])

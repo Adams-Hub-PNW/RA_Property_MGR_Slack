@@ -23,6 +23,21 @@ She drafts; nothing is written to a doc until Roxy taps **Write to Google Doc**.
 - **"draft DAR"** (or the 4:00 PM button): a preview per property, with anything still missing listed.
   **Write to Google Doc** fills the doc. **Redraft** rebuilds it after you add notes.
 
+## How the DAR is filled (matches the 12/02/2026 example)
+- Date line `MM/DD/YYYY`, keeping the font already on it (Oswald ExtraLight in your template).
+- Labels Roboto Bold, values Roboto Light, notes Roboto Light Italic. If a value in the doc already has a font
+  (say you retyped one by hand), Ruby copies that font instead. Override with `DAR_VALUE_FONT` / `DAR_VALUE_WEIGHT`.
+- Property Name reads "Heritage Grove Apartments" / "Peak 88 Apartments" (`DOC_NAMES` in `ruby/dar.py`).
+- Rent Ready shows the count plus an italic note for vacant units that aren't ready
+  ("* C314 in need of balcony repair, pending bid approval.") from your notes.
+- Email / Call / SMS / Walk in count **how people reached you**. Lead source is free text (Web, Zillow).
+  Say "two calls" with no details and Ruby counts them without making a prospect row.
+- Each prospect who toured, applied or has details gets a block: the row, **Tour Details**, **Objections**,
+  written from your notes in your voice with nothing added. No-shows only count under Total No-Shows.
+- Top Traffic Source is the most common lead source today (ties are both listed), or whatever you tell her.
+- "Total No-Shows:" is optional. If a copy of the template doesn't have that line, Ruby skips it.
+- You can state any number outright for today ("availability is 11", "vacant 5") and it wins over her math.
+
 ## How the numbers work
 - The latest rent roll is the source of truth. Notes with a unit number (notice, lease, move-in/out, eviction)
   adjust the unit table on top of it until the next upload. A fresh upload replaces everything.

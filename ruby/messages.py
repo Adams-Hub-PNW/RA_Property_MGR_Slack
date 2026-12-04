@@ -149,29 +149,42 @@ def _money(n) -> str:
     return "—" if n is None else f"${n:,.0f}"
 
 
+def _chunks(lines: list[str], limit: int = 2800) -> list[str]:
+    out, cur = [], ""
+    for ln in lines:
+        if cur and len(cur) + len(ln) + 1 > limit:
+            out.append(cur); cur = ""
+        cur += ("\n" if cur else "") + ln[:limit]
+    return out + ([cur] if cur else [])
+
+
 def dar_preview(code: str, name: str, values: dict, needs: list[str], rows: list[dict]) -> tuple[str, list]:
     v = values
+    note = f" _{v['rent_ready_note']}_" if v.get("rent_ready_note") else ""
     lines = [f"*DAR draft: {name}*",
              f"Occupancy {v.get('occupancy') or '—'} · Leased {v.get('leased') or '—'} · "
              f"On notice {v.get('on_notice') or '—'} · Evictions {v.get('evictions') or '—'} · "
              f"Availability {v.get('availability') or '—'}",
-             f"Vacant {v.get('vacant') or '—'} · Rent ready {v.get('rent_ready') or '—'} · "
+             f"Vacant {v.get('vacant') or '—'} · Rent ready {v.get('rent_ready') or '—'}{note} · "
              f"Yardi updated: {v.get('yardi') or '—'}",
-             f"Prospects {v['new_prospects']} (email {v['p_email']}, call {v['p_call']}, sms {v['p_sms']}, "
-             f"walk-in {v['p_walkin']}) · Tours {v['tours']} · Top source: {v['top_source'] or '—'}",
+             f"Top source: {v['top_source'] or '—'} · Prospects {v['new_prospects']} "
+             f"(email {v['p_email']}, call {v['p_call']}, sms {v['p_sms']}, walk-in {v['p_walkin']}) · "
+             f"Tours {v['tours']} · No-shows {v['no_shows']}",
              f"Leases today {v['new_leases_today']} · week {v['leases_week']} · Apps pending {v['pending_apps']}, "
-             f"approved {v['approved_std']}+{v['approved_cond']} conditional, cancelled today {v['cancelled_apps']}",
-             f"Notices today {v['notices_today']} · week {v['notices_week']} · Cancels/denials week {v['cancels_week']}"]
-    for r in rows[:6]:
-        lines.append(f"• {r['name'] or '(no name)'} · {r['source'] or '—'} · {r['status'] or '—'}")
-    if len(rows) > 6:
-        lines.append(f"• +{len(rows) - 6} more")
-    if v.get("recommendations"):
-        lines.append(f"_Recommendations:_ {v['recommendations']}")
+             f"approved {v['approved_std']} standard / {v['approved_cond']} conditional, "
+             f"cancelled today {v['cancelled_apps']}",
+             f"Notices today {v['notices_today']} · week {v['notices_week']} · "
+             f"Cancels/denials week {v['cancels_week']}"]
+    for r in rows:
+        lines.append(f"\n*{r['name'] or '(no name)'}* · {r['source'] or '—'} · {r['status'] or '—'} · "
+                     f"move-in {r['move_in'] or '—'} · {r['floor_plan'] or '—'} · unit {r['unit_toured'] or '—'}")
+        lines.append(f"_Tour details:_ {r['tour_details'] or '—'}")
+        lines.append(f"_Objections:_ {r['objections'] or '—'}")
+    lines.append(f"\n_Recommendations:_ {v.get('recommendations') or '—'}")
     if needs:
-        lines.append("*Still needed:*\n" + "\n".join(f"• {n}" for n in needs))
+        lines.append("\n*Still needed:*\n" + "\n".join(f"• {n}" for n in needs))
     text = "\n".join(lines)
-    return text, [_sec(text[:2900]), _actions(
+    return text, [_sec(c) for c in _chunks(lines)] + [_actions(
         _btn("Write to Google Doc", "dar_write", code, "primary"),
         _btn("Redraft", "dar_redraft", code), _btn("Not now", "dar_skip", code))]
 

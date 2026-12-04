@@ -405,7 +405,7 @@ class Ruby:
             return self.say(f"I can't write the {name} DAR yet: {', '.join(missing)} isn't set in Railway. "
                             "Setup steps are in docs/dar-google-docs.md.")
         values, needs, extra = self.dar.dar_values(code, today, self._recommendations(code, today))
-        date_text = today.strftime("%A, %B %-d, %Y")
+        date_text = today.strftime("%m/%d/%Y")
         try:
             plan = docs.fill(doc_id, values, extra["prospects"], date_text)
         except DocError as e:

@@ -35,6 +35,7 @@ FIELDS: dict[str, list[str]] = {
     "p_sms": ["SMS:"],
     "p_walkin": ["Walk in:"],
     "tours": ["Total Tours:"],
+    "no_shows": ["Total No-Shows:", "Total No Shows:"],
     "new_leases_today": ["New Leases (today):"],
     "pending_apps": ["Pending Applications:"],
     "cancelled_apps": ["Cancelled Applications:"],
@@ -44,14 +45,26 @@ FIELDS: dict[str, list[str]] = {
     "leases_week": ["New Leases (total this week):"],
     "cancels_week": ["Cancels/Denials (for the current week):"],
     "notices_week": ["Notices Received (for the current week):"],
-    "tour_details": ["Tour Details:"],
-    "objections": ["Objections:"],
     "recommendations": ["Recommendations for Performance Improvements:"],
 }
 PROSPECT_LABELS = ["Prospect Name:", "Lead source:", "Status:", "Move In Timeline:", "Desired Floor Plan:",
                    "Unit Toured:"]
 PROSPECT_KEYS = ["name", "source", "status", "move_in", "floor_plan", "unit_toured"]
 TITLE = "daily activity report"
+OPTIONAL = {"no_shows"}          # fields some versions of the template don't have: never reported as missing
+
+# Fonts taken from Roxy's example DAR (12/02/2026): labels Roboto Bold, values Roboto Light,
+# notes Roboto Light Italic, title/date Oswald ExtraLight (the date keeps whatever the doc already has).
+def _font(name: str, weight: int) -> dict:
+    return {"fontFamily": name, "weight": weight}
+
+
+def value_font() -> dict:
+    return _font(os.environ.get("DAR_VALUE_FONT", "Roboto"), int(os.environ.get("DAR_VALUE_WEIGHT", "300")))
+
+
+def label_font() -> dict:
+    return _font(os.environ.get("DAR_LABEL_FONT", "Roboto"), int(os.environ.get("DAR_LABEL_WEIGHT", "700")))
 
 
 class DocError(Exception):
@@ -77,6 +90,7 @@ class Para:
     idx: list[int]       # doc index of each character, plus one past the end
     start: int
     end: int
+    styles: list = field(default_factory=list)   # textStyle dict of the run holding each character
 
 
 def paragraphs(doc: dict) -> list[Para]:
@@ -87,6 +101,7 @@ def paragraphs(doc: dict) -> list[Para]:
             if "paragraph" in el:
                 chars: list[str] = []
                 idx: list[int] = []
+                styles: list[dict] = []
                 for run in el["paragraph"].get("elements", []):
                     tr = run.get("textRun")
                     if not tr:
@@ -95,10 +110,11 @@ def paragraphs(doc: dict) -> list[Para]:
                     for ch in tr["content"]:
                         chars.append(ch)
                         idx.append(pos)
+                        styles.append(tr.get("textStyle") or {})
                         pos += u16(ch)
                 if chars:
                     idx.append(idx[-1] + u16(chars[-1]))
-                    out.append(Para("".join(chars), idx, el["startIndex"], el["endIndex"]))
+                    out.append(Para("".join(chars), idx, el["startIndex"], el["endIndex"], styles))
             elif "table" in el:
                 for row in el["table"].get("tableRows", []):
                     for cell in row.get("tableCells", []):
@@ -113,7 +129,11 @@ class Edit:
     start: int
     end: int
     text: str
-    bold: list[tuple[int, int]] = field(default_factory=list)   # ranges (relative, utf-16) to bold
+    labels: list[tuple[int, int]] = field(default_factory=list)    # bold label ranges (relative, utf-16)
+    italics: list[tuple[int, int]] = field(default_factory=list)   # italic note ranges
+    size: Optional[dict] = None          # fontSize to keep, copied from the label / old text
+    font: Optional[dict] = None          # value font override (copied from text already in the doc)
+    copy_style: Optional[dict] = None    # date line: reuse the existing run style as is
 
 
 @dataclass
@@ -137,74 +157,122 @@ def _matches(text: str) -> list[tuple[int, int, str]]:
     return chosen
 
 
+_REC_RX, _OBJ_RX, _TOUR_RX = (_rx("Recommendations for Performance Improvements:"), _rx("Objections:"),
+                              _rx("Tour Details:"))
+
+
 def _is_prospect_row(text: str) -> bool:
     return bool(_PROSPECT_RX[0].match(text.lstrip()))
 
 
+def _size(style: dict) -> Optional[dict]:
+    return (style or {}).get("fontSize")
+
+
 def plan_fill(doc: dict, values: dict[str, str], prospects: list[dict], date_text: str) -> Plan:
+    """values["<key>_note"], when present, is appended after the value in italics (e.g. make-ready notes)."""
     paras = paragraphs(doc)
     edits: list[Edit] = []
     found: set[str] = set()
 
-    # --- date line: first non-empty paragraph after the title
+    # --- date line: first non-empty paragraph after the title; keeps the font already on it
     for i, p in enumerate(paras):
         if p.text.strip().lower() == TITLE:
             for q in paras[i + 1:]:
                 if q.text.strip():
-                    edits.append(Edit(q.idx[0], q.idx[len(q.text) - 1], date_text))
+                    st = {k: v for k, v in (q.styles[0] if q.styles else {}).items()
+                          if k in ("bold", "italic", "weightedFontFamily", "fontSize", "foregroundColor")}
+                    if "weightedFontFamily" not in st:
+                        st["weightedFontFamily"] = _font("Oswald", 200)
+                    edits.append(Edit(q.idx[0], q.idx[len(q.text) - 1], date_text, copy_style=st))
                     found.add("date")
                     break
             break
 
-    # --- prospect rows (one paragraph per prospect, rebuilt every time)
+    # --- prospect blocks: row + Tour Details + Objections for each prospect, rebuilt every time
     rows_idx = [i for i, p in enumerate(paras) if _is_prospect_row(p.text)]
+    skip: set[int] = set()
     if rows_idx:
-        found.add("prospects")
-        first, last = paras[rows_idx[0]], paras[rows_idx[-1]]
-        lines, bold = [], []
-        for r in (prospects or [{}]):
-            line, pos = "", 0
-            for k, (lab, key) in enumerate(zip(PROSPECT_LABELS, PROSPECT_KEYS)):
-                bold.append((u16("\n".join(lines)) + (1 if lines else 0) + u16(line), u16(lab)))
-                line += lab + " " + str(r.get(key) or "") + ("    " if k < len(PROSPECT_KEYS) - 1 else "")
-            lines.append(line)
-        text = "\n".join(lines)
-        e = Edit(first.idx[0], last.idx[len(last.text) - 1], text)
-        e.bold = [(s, s + n) for s, n in bold]
-        edits.append(e)
+        rec_i = next((i for i, p in enumerate(paras) if _REC_RX.match(p.text.lstrip())), len(paras))
+        objs = [i for i in range(rows_idx[0], rec_i) if _OBJ_RX.match(paras[i].text.lstrip())]
+        if objs:
+            found.add("prospects")
+            first, last = paras[rows_idx[0]], paras[objs[-1]]
+            skip = set(range(rows_idx[0], objs[-1] + 1))
+            text, labels = "", []
+
+            def add(seg: str, label: bool = False):
+                nonlocal text
+                if label:
+                    labels.append((u16(text), u16(text) + u16(seg)))
+                text += seg
+
+            for n, r in enumerate(prospects or [{}]):
+                if n:
+                    add("\n")
+                for k, (lab, key) in enumerate(zip(PROSPECT_LABELS, PROSPECT_KEYS)):
+                    add(lab, True)
+                    add(" " + str(r.get(key) or "") + ("    " if k < len(PROSPECT_KEYS) - 1 else ""))
+                add("\n"); add("Tour Details:", True); add(" " + str(r.get("tour_details") or ""))
+                add("\n"); add("Objections:", True); add(" " + str(r.get("objections") or ""))
+            edits.append(Edit(first.idx[0], last.idx[len(last.text) - 1], text, labels=labels,
+                              size=_size(first.styles[0] if first.styles else {})))
+        else:
+            skip = set(rows_idx)
 
     # --- single-line fields
-    skip = {id(paras[i]) for i in rows_idx}
-    for p in paras:
-        if id(p) in skip or p.text.strip().lower() == TITLE:
+    for pi, p in enumerate(paras):
+        if pi in skip or p.text.strip().lower() == TITLE:
             continue
         hits = _matches(p.text)
-        for n, (s, e_, key) in enumerate(hits):
+        for n, (s_, e_, key) in enumerate(hits):
             found.add(key)
             nxt = hits[n + 1][0] if n + 1 < len(hits) else len(p.text) - 1     # keep the paragraph's "\n"
             val = (values.get(key) or "").replace("\n", " ").strip()
-            body = (" " + val if val else " ") + ("    " if n + 1 < len(hits) else "")
-            edits.append(Edit(p.idx[e_], p.idx[nxt], body))
+            note = (values.get(key + "_note") or "").replace("\n", " ").strip()
+            tail = "    " if n + 1 < len(hits) else ""
+            body = " " + val
+            italics = []
+            if note:
+                italics.append((u16(body + " "), u16(body + " " + note)))
+                body += " " + note
+            ed = Edit(p.idx[e_], p.idx[nxt], body + tail, italics=italics,
+                      size=_size(p.styles[s_] if s_ < len(p.styles) else {}))
+            old = next((i for i in range(e_, nxt) if not p.text[i].isspace()), None)   # her own font wins
+            if old is not None and "weightedFontFamily" in p.styles[old]:
+                ed.font = p.styles[old]["weightedFontFamily"]
+            edits.append(ed)
 
-    # --- turn edits into requests, bottom of the document first so earlier indices stay valid
+    # --- edits -> requests, bottom of the document first so earlier indices stay valid
     reqs: list[dict] = []
+
+    def style(a: int, b: int, ts: dict):
+        reqs.append({"updateTextStyle": {"range": {"startIndex": a, "endIndex": b}, "textStyle": ts,
+                                         "fields": ",".join(ts)}})
+
     for e in sorted(edits, key=lambda e: e.start, reverse=True):
         if e.end > e.start:
             reqs.append({"deleteContentRange": {"range": {"startIndex": e.start, "endIndex": e.end}}})
-        if e.text:
-            reqs.append({"insertText": {"location": {"index": e.start}, "text": e.text}})
-            reqs.append({"updateTextStyle": {
-                "range": {"startIndex": e.start, "endIndex": e.start + u16(e.text)},
-                "textStyle": {"bold": False, "italic": False}, "fields": "bold,italic"}})
-            for s, t in e.bold:
-                reqs.append({"updateTextStyle": {
-                    "range": {"startIndex": e.start + s, "endIndex": e.start + t},
-                    "textStyle": {"bold": True}, "fields": "bold"}})
-    expected = {"date", *FIELDS}
-    if prospects is not None:
-        expected.add("prospects")
-    missing = sorted(k for k in expected - found)
-    return Plan(reqs, missing)
+        if not e.text:
+            continue
+        reqs.append({"insertText": {"location": {"index": e.start}, "text": e.text}})
+        stop = e.start + u16(e.text)
+        if e.copy_style is not None:
+            style(e.start, stop, e.copy_style)
+            continue
+        base = {"bold": False, "italic": False, "weightedFontFamily": e.font or value_font()}
+        if e.size:
+            base["fontSize"] = e.size
+        style(e.start, stop, base)
+        for a, b in e.labels:
+            lab = {"bold": True, "weightedFontFamily": label_font()}
+            if e.size:
+                lab["fontSize"] = e.size
+            style(e.start + a, e.start + b, lab)
+        for a, b in e.italics:
+            style(e.start + a, e.start + b, {"italic": True})
+    expected = {"date", "prospects", *FIELDS} - OPTIONAL
+    return Plan(reqs, sorted(expected - found))
 
 
 # ---------------------------------------------------------------- client

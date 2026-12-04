@@ -15,10 +15,15 @@ from typing import Optional
 from .rentroll import ParsedFile, compute_metrics
 
 PROPS = {"HG": "Heritage Grove", "P88": "Peak 88"}
-SOURCES = ("email", "call", "sms", "walk_in", "other")
+# Property Name line as it appears on the DAR (Roxy's example reads "Heritage Grove Apartments")
+DOC_NAMES = {"HG": "Heritage Grove Apartments", "P88": "Peak 88 Apartments"}
+CONTACTS = ("email", "call", "sms", "walk_in")          # how a prospect reached us (the Email/Call/SMS/Walk in counts)
 APP_STATUSES = ("pending", "approved_standard", "approved_conditional", "cancelled", "denied")
-EVENT_TYPES = ("prospect", "application", "lease", "notice", "move_in", "move_out", "rent_ready",
-               "yardi", "goal", "eviction", "no_traffic", "note")
+EVENT_TYPES = ("prospect", "contact", "application", "lease", "notice", "move_in", "move_out", "rent_ready",
+               "yardi", "goal", "eviction", "no_traffic", "top_source", "set_field", "note")
+# DAR fields Roxy may state outright for today (they win over anything Ruby computed)
+OVERRIDABLE = ("units", "occupancy", "leased", "on_notice", "evictions", "availability", "vacant", "rent_ready",
+               "top_source", "tours", "no_shows")
 
 
 def detect_prop(*texts: str) -> Optional[str]:
@@ -43,9 +48,16 @@ def describe_event(e: dict) -> str:
     unit = f" {e['unit']}" if e.get("unit") else ""
     name = e.get("name") or ""
     if t == "prospect":
-        bits = [e.get("source", "").replace("_", " "), e.get("floor_plan") or "",
-                "toured" + (f" {e['unit_toured']}" if e.get("unit_toured") else "") if e.get("toured") else ""]
+        bits = [e.get("source") or "", (e.get("contact") or "").replace("_", " "), e.get("floor_plan") or "",
+                "no-show" if e.get("no_show") else
+                ("toured" + (f" {e['unit_toured']}" if e.get("unit_toured") else "") if e.get("toured") else "")]
         return f"Prospect {name or '(no name)'}" + (" (" + ", ".join(b for b in bits if b) + ")" if any(bits) else "")
+    if t == "contact":
+        return f"{e.get('count', 1)} {(e.get('contact') or '').replace('_', ' ')} contact(s)"
+    if t == "top_source":
+        return f"Top traffic source: {e.get('text')}"
+    if t == "set_field":
+        return f"{e.get('field')} = {e.get('value')} (today's DAR)"
     if t == "application":
         return f"Application {name or unit.strip()}: {e.get('status', 'pending').replace('_', ' ')}"
     if t == "lease":
@@ -57,7 +69,8 @@ def describe_event(e: dict) -> str:
     if t == "move_out":
         return f"Move-out{unit}"
     if t == "rent_ready":
-        return f"Unit{unit} " + ("rent ready" if e.get("ready", True) else "not rent ready")
+        return f"Unit{unit} " + ("rent ready" if e.get("ready", True) else "not rent ready"
+                                 + (f": {e['text']}" if e.get("text") else ""))
     if t == "yardi":
         return "Yardi " + ("updated" if e.get("updated", True) else "NOT updated")
     if t == "goal":
@@ -213,6 +226,22 @@ class DarBook:
         units, _ = self.unit_table(code) if p["base"] else ({}, [])
         return {u for u in ready if units.get(u, {}).get("status", "vacant") in ("vacant", "vacant_leased")}
 
+    def make_ready_notes(self, code: str) -> str:
+        """'* C314 in need of balcony repair, pending bid approval.' for vacant units that aren't ready."""
+        ready = self.rent_ready_units(code)
+        units, _ = self.unit_table(code)
+        latest: dict[str, str] = {}
+        for e in sorted(self.prop(code)["events"], key=lambda e: e["ts"]):
+            if e["type"] == "rent_ready" and e.get("unit"):
+                u = e["unit"].upper()
+                if e.get("ready", True):
+                    latest.pop(u, None)
+                elif e.get("text"):
+                    latest[u] = e["text"].strip().rstrip(".")
+        notes = [f"{u} {t}" for u, t in latest.items()
+                 if u not in ready and units.get(u, {}).get("status", "vacant") in ("vacant", "vacant_leased")]
+        return ("* " + "; ".join(notes) + ".") if notes else ""
+
     def applications(self, code: str) -> list[dict]:
         """Application records, rebuilt from events (matched on unit, else on name)."""
         apps: list[dict] = []
@@ -273,33 +302,45 @@ class DarBook:
         wk0 = week_start(today)
         ev_today = self.events_on(code, today)
         prospects = [e for e in ev_today if e["type"] == "prospect"]
-        by_src = Counter(e.get("source", "other") for e in prospects)
 
-        def num(v):
-            return "" if v is None else str(v)
-
-        v: dict[str, str] = {"property_name": PROPS[code]}
+        v: dict[str, str] = {"property_name": DOC_NAMES[code]}
         if m["has_roll"]:
-            occ = f"{m['occupancy_pct']}% ({m['occupied']}/{m['total_units']})"
-            v.update(units=str(m["total_units"]), occupancy=occ, leased=f"{m['leased_pct']}%",
+            v.update(units=str(m["total_units"]), occupancy=f"{m['occupancy_pct']}%", leased=f"{m['leased_pct']}%",
                      on_notice=str(m["on_notice"]), evictions=str(m["evictions"]),
                      availability=str(m["availability"]), vacant=str(m["vacant"]),
                      rent_ready=str(m["rent_ready"]))
+            note = self.make_ready_notes(code)
+            if note:
+                v["rent_ready_note"] = note
             if m["roll_date"] and m["roll_date"] < today_iso:
                 needs.append(f"The rent roll is from {m['roll_date']}. Upload today's for exact occupancy.")
         else:
             needs.append("No rent roll yet. Upload it and I'll fill the occupancy numbers.")
 
         yardi = [e for e in ev_today if e["type"] == "yardi"]
-        v["yardi"] = ("Yes" if yardi[-1].get("updated", True) else "No") if yardi else ""
+        v["yardi"] = ("Yes." if yardi[-1].get("updated", True) else "No.") if yardi else ""
         if not yardi:
             needs.append("Has Yardi been updated with make ready / turn dates? (Yes or No)")
 
-        v["top_source"] = by_src.most_common(1)[0][0].replace("_", " ").title() if prospects else ""
+        # how they reached us (counts) vs where they came from (lead source, free text)
+        contacts = Counter(e.get("contact") for e in prospects if e.get("contact") in CONTACTS)
+        for e in ev_today:
+            if e["type"] == "contact" and e.get("contact") in CONTACTS:
+                contacts[e["contact"]] += int(e.get("count", 1))
+        for key, c in (("p_email", "email"), ("p_call", "call"), ("p_sms", "sms"), ("p_walkin", "walk_in")):
+            v[key] = str(contacts.get(c, 0))
         v["new_prospects"] = str(len(prospects))
-        for key, src in (("p_email", "email"), ("p_call", "call"), ("p_sms", "sms"), ("p_walkin", "walk_in")):
-            v[key] = str(by_src.get(src, 0))
-        v["tours"] = str(sum(1 for e in prospects if e.get("toured")))
+        src = Counter(e["source"] for e in prospects if e.get("source"))
+        top = [t for e in ev_today if e["type"] == "top_source" for t in [e.get("text")]]
+        if top:
+            v["top_source"] = top[-1]
+        elif src:
+            best = max(src.values())
+            v["top_source"] = ", ".join(s_ for s_, n in src.items() if n == best)
+        else:
+            v["top_source"] = ""
+        v["tours"] = str(sum(1 for e in prospects if e.get("toured") and not e.get("no_show")))
+        v["no_shows"] = str(sum(1 for e in prospects if e.get("no_show")))
         v["new_leases_today"] = str(len(self.events_on(code, today, ("lease",))))
         apps = self.applications(code)
         cnt = lambda st: sum(1 for a in apps if a["status"] == st)
@@ -313,18 +354,20 @@ class DarBook:
         v["cancels_week"] = str(sum(1 for a in apps if a["status"] in ("cancelled", "denied")
                                     and wk0.isoformat() <= a["updated"] <= today_iso))
         v["notices_week"] = str(len(self.events_between(code, wk0, today, ("notice",))))
-        v["tour_details"] = "; ".join(
-            f"{e.get('name') or 'Prospect'}: {e['tour_details']}" for e in prospects if e.get("tour_details"))
-        v["objections"] = "; ".join(
-            f"{e.get('name') or 'Prospect'}: {e['objections']}" for e in prospects if e.get("objections"))
-        v["recommendations"] = recommendations or self.rule_recommendations(code, today)
+        v["recommendations"] = recommendations or self.rule_recommendations(code, today) or "None at this time."
+        for e in ev_today:                       # her stated numbers win for today's DAR
+            if e["type"] == "set_field" and e.get("field") in OVERRIDABLE:
+                v[e["field"]] = str(e["value"])
         if not ev_today:
             needs.append("I have no notes for today, so traffic reads 0. Tell me if that's wrong, "
                          "or say 'no traffic' to confirm.")
-        rows = [{"name": e.get("name") or "", "source": (e.get("source") or "").replace("_", " ").title(),
-                 "status": e.get("status") or ("Toured" if e.get("toured") else ""),
+        rows = [{"name": e.get("name") or "", "source": e.get("source") or "", "status": e.get("status") or "",
                  "move_in": e.get("move_in") or "", "floor_plan": e.get("floor_plan") or "",
-                 "unit_toured": e.get("unit_toured") or ""} for e in prospects]
+                 "unit_toured": e.get("unit_toured") or "", "tour_details": e.get("tour_details") or "",
+                 "objections": e.get("objections") or ""}
+                for e in prospects
+                if not e.get("no_show") and (e.get("toured") or e.get("unit_toured") or e.get("tour_details")
+                                              or e.get("status") or e.get("objections"))]
         return v, needs, {"prospects": rows, "metrics": m}
 
     def rule_recommendations(self, code: str, today: date) -> str:

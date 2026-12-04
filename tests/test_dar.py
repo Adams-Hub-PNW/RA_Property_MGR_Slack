@@ -141,17 +141,34 @@ def test_dar_values_traffic_and_needs(tmp_path):
     b = book(tmp_path)
     b.load_upload("HG", roll(), NOW)
     b.add_events([
-        {"type": "prospect", "prop": "HG", "name": "Maria", "source": "walk_in", "toured": True,
-         "floor_plan": "1BR", "unit_toured": "A103", "tour_details": "loved the kitchen", "objections": "price"},
-        {"type": "prospect", "prop": "HG", "name": "Ben", "source": "call"},
-        {"type": "prospect", "prop": "HG", "name": "Cy", "source": "walk_in"}], NOW)
+        {"type": "prospect", "prop": "HG", "name": "Maria", "source": "Web", "contact": "call", "toured": True,
+         "floor_plan": "1x1", "unit_toured": "A103", "tour_details": "Liked the kitchen.", "objections": "Price."},
+        {"type": "prospect", "prop": "HG", "name": "Ben", "source": "Zillow", "contact": "sms"},
+        {"type": "prospect", "prop": "HG", "name": "Cy", "source": "Web", "contact": "walk_in", "no_show": True},
+        {"type": "contact", "prop": "HG", "contact": "call", "count": 2},
+        {"type": "rent_ready", "prop": "HG", "unit": "A103", "ready": False,
+         "text": "in need of balcony repair, pending bid approval."}], NOW)
     v, needs, extra = b.dar_values("HG", NOW.date())
-    assert v["new_prospects"] == "3" and v["p_walkin"] == "2" and v["p_call"] == "1" and v["p_email"] == "0"
-    assert v["top_source"] == "Walk In" and v["tours"] == "1"
-    assert "Maria: loved the kitchen" in v["tour_details"] and "Maria: price" in v["objections"]
-    assert v["occupancy"] == "62.5% (5/8)" and v["yardi"] == ""
+    assert v["new_prospects"] == "3"
+    assert (v["p_email"], v["p_call"], v["p_sms"], v["p_walkin"]) == ("0", "3", "1", "1")   # method, not lead source
+    assert v["top_source"] == "Web" and v["tours"] == "1" and v["no_shows"] == "1"
+    assert v["occupancy"] == "62.5%" and v["property_name"] == "Heritage Grove Apartments" and v["yardi"] == ""
+    assert v["rent_ready_note"] == "* A103 in need of balcony repair, pending bid approval."
     assert any("Yardi" in n for n in needs)
-    assert len(extra["prospects"]) == 3
+    assert [r["name"] for r in extra["prospects"]] == ["Maria"]     # no-shows and bare contacts get no block
+    assert extra["prospects"][0]["tour_details"] == "Liked the kitchen."
+
+
+def test_stated_numbers_override_for_today_and_ties_list_both_sources(tmp_path):
+    b = book(tmp_path)
+    b.load_upload("HG", roll(), NOW)
+    b.add_events([{"type": "set_field", "prop": "HG", "field": "availability", "value": "11"},
+                  {"type": "prospect", "prop": "HG", "name": "A", "source": "Property Website"},
+                  {"type": "prospect", "prop": "HG", "name": "B", "source": "Zillow"}], NOW)
+    v, _, _ = b.dar_values("HG", NOW.date())
+    assert v["availability"] == "11" and v["top_source"] == "Property Website, Zillow"
+    v, _, _ = b.dar_values("HG", date(2026, 12, 5))                  # tomorrow: back to computed
+    assert v["availability"] == "2"
 
 
 def test_goal_gap_and_recommendation(tmp_path):
@@ -183,6 +200,7 @@ Traffic Details
 Top Traffic Source: 
 New Prospects Today:    Email:   Call:  SMS:  Walk in:
 Total Tours:  
+Total No-Shows:  
 New Leases (today):  
 Pending Applications:   Cancelled Applications:    
 Approved Applications (standard deposit):          Approved Application (conditional): 
@@ -225,19 +243,19 @@ def apply(text: str, reqs: list[dict]) -> tuple[str, list]:
     return text, bolds
 
 
-VALUES = {"property_name": "Heritage Grove", "units": "8", "occupancy": "62.5% (5/8)", "leased": "62.5%",
+VALUES = {"property_name": "Heritage Grove Apartments", "units": "8", "occupancy": "62.5%", "leased": "62.5%",
           "on_notice": "2", "evictions": "1", "availability": "2", "vacant": "3", "rent_ready": "1",
           "yardi": "Yes", "top_source": "Walk In", "new_prospects": "3", "p_email": "0", "p_call": "1",
-          "p_sms": "0", "p_walkin": "2", "tours": "1", "new_leases_today": "1", "pending_apps": "0",
+          "p_sms": "0", "p_walkin": "2", "tours": "1", "no_shows": "1", "new_leases_today": "1", "pending_apps": "0",
           "cancelled_apps": "1", "approved_std": "1", "approved_cond": "0", "notices_today": "1",
-          "leases_week": "2", "cancels_week": "1", "notices_week": "3", "tour_details": "Maria: loved it",
-          "objections": "Maria: price", "recommendations": "Push turns."}
-PROSPECTS = [{"name": "Maria", "source": "Walk In", "status": "Toured", "move_in": "Jan", "floor_plan": "1BR",
-              "unit_toured": "A103"}, {"name": "Ben", "source": "Call"}]
+          "leases_week": "2", "cancels_week": "1", "notices_week": "3", "recommendations": "Push turns."}
+PROSPECTS = [{"name": "Maria", "source": "Web", "status": "Toured", "move_in": "Jan", "floor_plan": "1x1",
+              "unit_toured": "A103", "tour_details": "Maria loved it.", "objections": "No washer."},
+             {"name": "Ben", "source": "Zillow", "tour_details": "Ben viewed online."}]
 
 
 def fill(text, values=VALUES, prospects=PROSPECTS):
-    plan = gdocs.plan_fill(to_doc(text), values, prospects, "Friday, December 4, 2026")
+    plan = gdocs.plan_fill(to_doc(text), values, prospects, "12/04/2026")
     return apply(text, plan.requests) + (plan,)
 
 
@@ -248,10 +266,10 @@ def test_fill_template():
     text, bolds, plan = fill("\n".join(TEMPLATE) + "\n")
     assert plan.missing == []
     L = text.split("\n")
-    assert L[2] == "Friday, December 4, 2026"
+    assert L[2] == "12/04/2026"
     assert "Prepared by: Roxanne Adams" in L                        # untouched
-    assert "Property Name: Heritage Grove" in L and "Number of units: 8" in L
-    assert "Current Occupancy: 62.5% (5/8)" in L
+    assert "Property Name: Heritage Grove Apartments" in L and "Number of units: 8" in L
+    assert "Current Occupancy: 62.5%" in L and "Total No-Shows: 1" in L
     assert "Make Ready Status" in L and "Traffic Details" in L        # headings untouched
     assert any(l.startswith("New Prospects Today: 3") and "Email: 0" in l and "Walk in: 2" in l for l in L)
     assert any(l.startswith("Pending Applications: 0") and "Cancelled Applications: 1" in l for l in L)
@@ -259,34 +277,39 @@ def test_fill_template():
                "Approved Application (conditional): 0" in l for l in L)
     assert "Notices Received (today): 1" in L and "Notices Received (for the current week): 3" in L
     assert "Cancels/Denials (for the current week): 1" in L
-    assert "Prospect Name: Maria    Lead source: Walk In    Status: Toured    Move In Timeline: Jan    " \
-           "Desired Floor Plan: 1BR    Unit Toured: A103" in L
-    assert any(l.startswith("Prospect Name: Ben    Lead source: Call") for l in L)
+    i = L.index("Prospect Name: Maria    Lead source: Web    Status: Toured    Move In Timeline: Jan    "
+                "Desired Floor Plan: 1x1    Unit Toured: A103")
+    assert L[i + 1:i + 3] == ["Tour Details: Maria loved it.", "Objections: No washer."]     # per-prospect block
+    assert L[i + 3].startswith("Prospect Name: Ben    Lead source: Zillow")
+    assert L[i + 4] == "Tour Details: Ben viewed online." and L[i + 5] == "Objections: "
+    assert L[i + 6] == "Recommendations for Performance Improvements: Push turns."
     assert "Recommendations for Performance Improvements: Push turns." in L
-    assert text.endswith("\n") and "Prospect Name:" in bolds
+    assert text.endswith("\n") and {"Prospect Name:", "Tour Details:", "Objections:"} <= set(bolds)
 
 
 def test_refill_overwrites_yesterday_and_resizes_prospects():
     once, _, _ = fill("\n".join(TEMPLATE) + "\n")
-    v2 = dict(VALUES, units="9", tours="", objections="", tour_details="")
-    twice, _, plan = fill(once, v2, [{"name": "Zed", "source": "Email"}])
+    v2 = dict(VALUES, units="9", tours="")
+    twice, _, plan = fill(once, v2, [{"name": "Zed", "source": "Email", "tour_details": "Zed called."}])
     assert plan.missing == []
     assert "Number of units: 9" in twice and "Number of units: 8" not in twice
     assert "Total Tours:" in twice.split("\n") or "Total Tours: " in twice
     assert twice.count("Prospect Name:") == 1 and "Maria" not in twice and "Zed" in twice
-    assert "Objections: " in twice and "price" not in twice
-    assert twice.count("Heritage Grove") == 1                      # nothing duplicated
+    assert twice.count("Tour Details:") == 1 and twice.count("Objections:") == 1 and "No washer" not in twice
+    assert twice.count("Heritage Grove Apartments") == 1            # nothing duplicated
 
 
 def test_no_prospects_leaves_one_blank_row():
-    text, _, _ = fill("\n".join(TEMPLATE) + "\n", dict(VALUES, tour_details="", objections=""), prospects=[])
-    assert text.count("Prospect Name:") == 1 and "Maria" not in text
+    text, _, _ = fill("\n".join(TEMPLATE) + "\n", prospects=[])
+    assert text.count("Prospect Name:") == 1 and text.count("Tour Details:") == 1 and "Maria" not in text
 
 
 def test_missing_label_reported():
     t = "\n".join(l for l in TEMPLATE if not l.startswith("Objections")) + "\n"
     _, _, plan = fill(t)
-    assert plan.missing == ["objections"]
+    assert plan.missing == ["prospects"]
+    t = "\n".join(l for l in TEMPLATE if not l.startswith("Total No-Shows")) + "\n"
+    assert fill(t)[2].missing == []                                 # no-shows line is optional
 
 
 class FakeResp:
@@ -303,7 +326,7 @@ class FakeSession:
 def test_client_fill_uses_revision_and_reports_access_errors():
     s = FakeSession("\n".join(TEMPLATE) + "\n")
     g = gdocs.GoogleDocs(s, "ruby@x.iam.gserviceaccount.com")
-    g.fill("DOC", VALUES, PROSPECTS, "Friday, December 4, 2026")
+    g.fill("DOC", VALUES, PROSPECTS, "12/04/2026")
     assert s.posts[0][0].endswith("DOC:batchUpdate")
     assert s.posts[0][1]["writeControl"] == {"requiredRevisionId": "rev1"}
     s.code = 403
@@ -321,12 +344,13 @@ class FakeLLM:
 
 def test_extract_validates_llm_output():
     llm = FakeLLM({"events": [
-        {"type": "prospect", "prop": "HG", "name": " Maria  L ", "source": "Walk-in", "unit_toured": "a103"},
+        {"type": "prospect", "prop": "HG", "name": " Maria  L ", "source": "Zillow", "contact": "Walk-in",
+         "unit_toured": "a103"},
         {"type": "bogus"}, {"type": "notice", "prop": "XX"}, {"type": "goal", "occupancy_pct": "95%"},
         {"type": "application", "prop": "P88", "status": "weird", "name": "Ben"}]})
     ev = dar_extract.extract("x", llm, date(2026, 12, 4))
     assert [e["type"] for e in ev] == ["prospect", "goal", "application"]
-    assert ev[0]["source"] == "walk_in" and ev[0]["unit_toured"] == "A103" and ev[0]["toured"] is True
+    assert ev[0]["source"] == "Zillow" and ev[0]["contact"] == "walk_in" and ev[0]["unit_toured"] == "A103" and ev[0]["toured"] is True
     assert ev[0]["name"] == "Maria L" and ev[2]["status"] == "pending"
     assert dar_extract.extract("x", None) == []
 
@@ -433,3 +457,95 @@ def test_router_path_logs_and_drafts(tmp_path):
     assert any("DAR draft: Heritage Grove" in p["text"] for p in s.posts)
     r.handle_dm("numbers")
     assert "Delinquent: 2 unit(s)" in s.posts[-1]["text"]
+
+
+# ------------------------------------------------------------ Roxy's real example (HG DAR, 12/02/2026)
+EXAMPLE_VALUES = {
+    "property_name": "Heritage Grove Apartments", "units": "56", "occupancy": "85.7%", "leased": "89.3%",
+    "on_notice": "0", "evictions": "4", "availability": "11", "vacant": "5", "rent_ready": "4",
+    "rent_ready_note": "* C314 in need of balcony repair, pending bid approval.", "yardi": "Yes.",
+    "top_source": "Property Website, Zillow", "new_prospects": "1", "p_email": "", "p_call": "2", "p_sms": "0",
+    "p_walkin": "0", "tours": "1", "no_shows": "1", "new_leases_today": "0", "pending_apps": "0",
+    "cancelled_apps": "1", "approved_std": "1", "approved_cond": "0", "notices_today": "0", "leases_week": "0",
+    "cancels_week": "1", "notices_week": "0", "recommendations": "None at this time."}
+EXAMPLE_PROSPECTS = [
+    {"name": "Tran Bao Chau Le", "source": "Web", "status": "Cancelled", "move_in": "12/04/2026",
+     "floor_plan": "2x1", "unit_toured": "A108",
+     "tour_details": "Tran viewed a virtual tour online and started an application for A108 overnight.",
+     "objections": "Tran withdrew her application upon realizing that A108 had no in unit washer and dryer."},
+    {"name": "Jaelyn King", "source": "Web", "status": "Active", "move_in": "Next year/Flexible",
+     "floor_plan": "1x1", "unit_toured": "B112", "tour_details": "Jaelyn is looking for a 1x1 under $1800.",
+     "objections": "Jaelyn was disappointed that there was not an in-unit washer and dryer."}]
+
+
+def test_reproduces_the_example_dar():
+    text, _, plan = apply_fill("\n".join(TEMPLATE) + "\n", EXAMPLE_VALUES, EXAMPLE_PROSPECTS, "12/02/2026")
+    L = text.split("\n")
+    assert plan.missing == []
+    assert L[2] == "12/02/2026"
+    for want in ["Property Name: Heritage Grove Apartments", "Number of units: 56", "Current Occupancy: 85.7%",
+                 "Leased: 89.3%", "On notice: 0", "Evictions: 4", "Availability: 11",
+                 "Total # of Vacant Units: 5",
+                 "Total # of Rent Ready Units: 4 * C314 in need of balcony repair, pending bid approval.",
+                 "Has Yardi been updated to reflect accurate make ready / turn schedule dates: Yes.",
+                 "Top Traffic Source: Property Website, Zillow", "Total Tours: 1", "Total No-Shows: 1",
+                 "New Leases (today): 0", "Notices Received (today): 0", "New Leases (total this week): 0",
+                 "Cancels/Denials (for the current week): 1", "Notices Received (for the current week): 0",
+                 "Recommendations for Performance Improvements: None at this time."]:
+        assert want in L, want
+    assert "New Prospects Today: 1    Email:     Call: 2    SMS: 0    Walk in: 0" in L
+    assert "Pending Applications: 0    Cancelled Applications: 1" in L
+    assert "Approved Applications (standard deposit): 1    Approved Application (conditional): 0" in L
+    assert "Prospect Name: Tran Bao Chau Le    Lead source: Web    Status: Cancelled    " \
+           "Move In Timeline: 12/04/2026    Desired Floor Plan: 2x1    Unit Toured: A108" in L
+    i = L.index("Tour Details: Tran viewed a virtual tour online and started an application for A108 overnight.")
+    assert L[i + 1].startswith("Objections: Tran withdrew") and L[i + 2].startswith("Prospect Name: Jaelyn King")
+
+
+def apply_fill(text, values, prospects, date_text):
+    plan = gdocs.plan_fill(to_doc(text), values, prospects, date_text)
+    return apply(text, plan.requests) + (plan,)
+
+
+def _styles(reqs):
+    """(text style, range) of every updateTextStyle request, in order."""
+    return [(r["updateTextStyle"]["textStyle"], r["updateTextStyle"]["range"]) for r in reqs
+            if "updateTextStyle" in r]
+
+
+def test_fonts_match_the_example_pdf():
+    plan = gdocs.plan_fill(to_doc("\n".join(TEMPLATE) + "\n"), EXAMPLE_VALUES, EXAMPLE_PROSPECTS, "12/02/2026")
+    st = _styles(plan.requests)
+    light = {"fontFamily": "Roboto", "weight": 300}
+    bold = {"fontFamily": "Roboto", "weight": 700}
+    assert any(t == {"bold": False, "italic": False, "weightedFontFamily": light} for t, _ in st)   # values
+    assert any(t == {"bold": True, "weightedFontFamily": bold} for t, _ in st)                      # labels
+    assert any(t == {"italic": True} for t, _ in st)                                               # make-ready note
+    # the date has no style in this fake doc, so it falls back to Oswald ExtraLight like the example
+    assert any(t.get("weightedFontFamily") == {"fontFamily": "Oswald", "weight": 200} for t, _ in st)
+
+
+def test_date_keeps_the_font_already_on_it_and_her_own_value_font_wins():
+    oswald = {"weightedFontFamily": {"fontFamily": "Oswald", "weight": 300}, "fontSize": {"magnitude": 30, "unit": "PT"}}
+    doc = to_doc("\n".join(TEMPLATE) + "\n")
+    for el in doc["body"]["content"][1:]:
+        r = el["paragraph"]["elements"][0]["textRun"]
+        if r["content"].startswith("[date]"):
+            r["textStyle"] = oswald
+    plan = gdocs.plan_fill(doc, EXAMPLE_VALUES, EXAMPLE_PROSPECTS, "12/02/2026")
+    date_style = next(t for t, rg in _styles(plan.requests) if t.get("fontSize"))
+    assert date_style == oswald
+
+    # existing value text with its own font: Ruby reuses it
+    doc = to_doc("\n".join(TEMPLATE) + "\n")
+    for el in doc["body"]["content"][1:]:
+        r = el["paragraph"]["elements"][0]["textRun"]
+        if r["content"].startswith("Number of units:"):
+            r["content"] = "Number of units: 99\n"
+            r["textStyle"] = {"weightedFontFamily": {"fontFamily": "Lato", "weight": 400}}
+            el["endIndex"] = el["startIndex"] + len(r["content"])
+            el["paragraph"]["elements"][0]["endIndex"] = el["endIndex"]
+            break
+    # (indices after this paragraph are off by the extra text, so just check the plan's styles)
+    plan = gdocs.plan_fill(doc, EXAMPLE_VALUES, EXAMPLE_PROSPECTS, "12/02/2026")
+    assert any(t.get("weightedFontFamily") == {"fontFamily": "Lato", "weight": 400} for t, _ in _styles(plan.requests))
